@@ -3,6 +3,7 @@
 const { analyzeDiff, checkSpriteSecretHygiene } = require('./analyzer');
 const { runSandboxCanary } = require('./sandbox');
 const { DEMOS } = require('./demos');
+const { loadState, formatRunSummary, parseRepoSlug, DEFAULT_DIGEST_REPO } = require('./watchlist');
 
 /**
  * One-call, judge-checkable evidence bundle.
@@ -12,11 +13,13 @@ const { DEMOS } = require('./demos');
 function buildEvidence(connectorsInfo) {
   const probe = runSandboxCanary();
   const connectors = (connectorsInfo && connectorsInfo.connectors) || [];
+  const state = loadState();
+  const lastRun = state.runs.length ? state.runs[state.runs.length - 1] : null;
 
   return {
     generatedAt: new Date().toISOString(),
     service: 'patchguard',
-    version: '1.1.0',
+    version: '1.2.0',
     containment: checkSpriteSecretHygiene(),
     connectors: {
       mode: (connectorsInfo && connectorsInfo.mode) || 'unknown',
@@ -50,6 +53,14 @@ function buildEvidence(connectorsInfo) {
         criticalCount: report.stats.criticalCount,
       };
     }),
+    nightly: {
+      schedule: 'Daily 09:00 Africa/Lagos via a Fly Sprites Automation that wakes this Sprite, runs src/nightly.js, and lets it sleep again (verify with: fly sprites automations list)',
+      digestRepo:
+        (parseRepoSlug(process.env.PATCHGUARD_DIGEST_REPO || '') || {}).slug || DEFAULT_DIGEST_REPO,
+      watchlist: state.watchlist,
+      lastRun,
+      recentRuns: state.runs.slice(-5).map((r) => formatRunSummary(r)),
+    },
     verifyLivePr: {
       url: 'https://github.com/superfly/sprites-docs/pull/258',
       method: 'POST /api/scan',
@@ -61,6 +72,7 @@ function buildEvidence(connectorsInfo) {
       { claim: 'GitHub calls route through the Sprites connector gateway', verify: 'connectors.active[] provider == github and status == live; scan source == sprites-github-connector' },
       { claim: 'A real disposable subprocess runs with a stripped env and wipes itself', verify: 'sandboxProbe.ok == true and sandboxProbe.wiped == true' },
       { claim: 'Deterministic demos BLOCK / REVIEW / SAFE', verify: 'demoVerdicts[] verdicts' },
+      { claim: 'An unattended daily automation scans watched repos and files a digest issue only on changes', verify: 'nightly.lastRun exists with prsScanned > 0; nightly.lastRun.filedIssue (when changes found) read-back verified' },
     ],
   };
 }

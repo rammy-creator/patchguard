@@ -118,8 +118,110 @@ async function fetchGitHubPr(owner, repo, prNumber) {
   };
 }
 
+function githubBaseFromDiscovery(discovery) {
+  const gh = (discovery.connectors || []).find((c) => String(c.provider).toLowerCase() === 'github');
+  if (gh && gh.gatewayBaseUrl) {
+    return { base: String(gh.gatewayBaseUrl).replace(/\/$/, ''), transport: 'sprites-github-connector' };
+  }
+  if (gh && discovery.gatewayBase) {
+    const connSeg = gh.connectionId ? `/${gh.connectionId}` : '';
+    return { base: `${discovery.gatewayBase}/github${connSeg}`, transport: 'sprites-github-connector' };
+  }
+  return { base: 'https://api.github.com', transport: 'public-github-api' };
+}
+
+async function resolveGitHubApiBase() {
+  const discovery = await discoverConnectors();
+  return githubBaseFromDiscovery(discovery);
+}
+
+async function listOpenPRs(owner, repo, { perPage = 10 } = {}) {
+  const { base, transport } = await resolveGitHubApiBase();
+  const res = await fetchWithTimeout(
+    `${base}/repos/${owner}/${repo}/pulls?state=open&per_page=${perPage}&sort=updated`,
+    { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PatchGuard-Hackmas/1.1' } },
+    8000,
+  );
+  if (!res.ok) {
+    throw new Error(`List open PRs failed for ${owner}/${repo} (HTTP ${res.status}).`);
+  }
+  const data = await res.json();
+  const arr = Array.isArray(data) ? data : [];
+  return arr.map((pr) => ({
+    number: pr.number,
+    title: pr.title || `PR #${pr.number}`,
+    author: pr.user ? pr.user.login : 'unknown',
+    url: pr.html_url || `https://github.com/${owner}/${repo}/pull/${pr.number}`,
+    headSha: pr.head ? pr.head.sha : null,
+    updatedAt: pr.updated_at || null,
+    draft: Boolean(pr.draft),
+    transport,
+  }));
+}
+
+/**
+ * File an issue through the live Sprites GitHub connector.
+ * Refuses to even attempt a write when only the public API is available:
+ * no token is ever stored on this Sprite, so an unauthenticated write
+ * could never succeed — and must never be faked.
+ * `discoveryOverride` exists for tests.
+ */
+async function createGitHubIssue(owner, repo, title, body, discoveryOverride) {
+  const resolved = discoveryOverride
+    ? githubBaseFromDiscovery(discoveryOverride)
+    : await resolveGitHubApiBase();
+  if (resolved.transport !== 'sprites-github-connector') {
+    throw new Error('GitHub connector is not live; refusing unauthenticated write (no token is ever stored on this Sprite).');
+  }
+  const res = await fetchWithTimeout(
+    `${resolved.base}/repos/${owner}/${repo}/issues`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'PatchGuard-Hackmas/1.1',
+      },
+      body: JSON.stringify({ title, body }),
+    },
+    12000,
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`Create issue failed on ${owner}/${repo} (HTTP ${res.status}): ${text.slice(0, 200)}`);
+  }
+  const data = await res.json();
+  return {
+    number: data.number,
+    url: data.html_url || `https://github.com/${owner}/${repo}/issues/${data.number}`,
+    title: data.title || title,
+  };
+}
+
+async function getGitHubIssue(owner, repo, number) {
+  const { base } = await resolveGitHubApiBase();
+  const res = await fetchWithTimeout(
+    `${base}/repos/${owner}/${repo}/issues/${number}`,
+    { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'PatchGuard-Hackmas/1.1' } },
+    8000,
+  );
+  if (!res.ok) {
+    throw new Error(`Read issue ${owner}/${repo}#${number} failed (HTTP ${res.status}).`);
+  }
+  const data = await res.json();
+  return {
+    number: data.number,
+    title: data.title || '',
+    url: data.html_url || `https://github.com/${owner}/${repo}/issues/${data.number}`,
+    state: data.state || 'unknown',
+  };
+}
+
 module.exports = {
   discoverConnectors,
   parseGitHubPrUrl,
   fetchGitHubPr,
+  listOpenPRs,
+  createGitHubIssue,
+  getGitHubIssue,
 };

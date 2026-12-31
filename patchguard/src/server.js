@@ -6,6 +6,10 @@ const { discoverConnectors, parseGitHubPrUrl, fetchGitHubPr } = require('./conne
 const { runSandboxCanary } = require('./sandbox');
 const { buildEvidence } = require('./evidence');
 const { DEMOS } = require('./demos');
+const { loadState, saveState, addRepo, removeRepo, parseRepoSlug, DEFAULT_DIGEST_REPO } = require('./watchlist');
+const { runNightly } = require('./nightly');
+
+const VERSION = '1.2.0';
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -266,6 +270,20 @@ const HTML_PAGE = `<!doctype html>
       <div id="probeOutput" style="font-size:0.84rem;color:var(--muted);">Click &ldquo;Run Live Sandbox Probe&rdquo; to execute a real disposable containment check on this Sprite.</div>
     </section>
 
+    <section class="card" style="margin-top:18px;">
+      <h2>Nightly Watchlist — unattended on a schedule</h2>
+      <p style="margin:4px 0 10px;font-size:0.84rem;color:var(--muted);">
+        A Fly Sprites Automation wakes this Sprite every day at 09:00 Africa/Lagos, scans open PRs on the watched repos through the GitHub connector, and files one digest issue on <code>rammy-creator/patchguard</code> — only when something is new or changed. No changes, no issue spam; every run is logged below and at <code>GET /api/evidence</code>.
+      </p>
+      <div class="input-row">
+        <input id="watchInput" type="text" placeholder="owner/repo to watch (e.g. superfly/sprites-docs)" aria-label="Repository slug to watch" />
+        <button type="button" class="btn-primary" id="addWatchBtn">Add repo</button>
+        <button type="button" id="runNightlyBtn" style="background:var(--surface);color:var(--text);border:1px solid var(--border);font-size:0.82rem;padding:9px 14px;">Run watch scan now</button>
+      </div>
+      <div id="watchList" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;"></div>
+      <div id="nightlyOutput" style="font-size:0.84rem;color:var(--muted);">Loading watchlist…</div>
+    </section>
+
     <footer>
       <span>Built for <strong>Fly.io Hack-mas 2026</strong> &middot; Zero external dependencies &middot; Deterministic security checks</span>
       <span>Rule: AI investigates &middot; Code decides &middot; You approve what&rsquo;s risky</span>
@@ -418,6 +436,51 @@ const HTML_PAGE = `<!doctype html>
       runScan({ diff, title: 'Custom Pasted Diff' });
     };
 
+    function renderNightly(run) {
+      const out = el('nightlyOutput');
+      if (!run) {
+        out.textContent = 'No nightly runs recorded yet. The daily automation will create the first one.';
+        return;
+      }
+      let html = '<div><strong>Last run:</strong> ' + esc(run.finishedAt) + ' · watched ' + esc(run.reposWatched) + ' repo(s), scanned ' + esc(run.prsScanned) + ' PR(s) in ' + esc(run.durationMs) + 'ms</div>';
+      html += '<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:8px;">' +
+        '<span class="badge BLOCK">BLOCK: ' + esc(run.counts.BLOCK) + '</span>' +
+        '<span class="badge REVIEW">REVIEW: ' + esc(run.counts.REVIEW) + '</span>' +
+        '<span class="badge SAFE">SAFE: ' + esc(run.counts.SAFE) + '</span></div>';
+      if (run.filedIssue) {
+        html += '<div style="margin-top:6px;">Digest filed: <a href="' + esc(run.filedIssue.url) + '" target="_blank" rel="noopener">#' + esc(run.filedIssue.number) + ' on ' + esc(run.filedIssue.repo) + '</a>' + (run.filedIssue.verified ? ' (read-back verified)' : '') + '</div>';
+      } else if (run.issueError) {
+        html += '<div style="margin-top:6px;color:#f87171;">Digest filing failed: ' + esc(run.issueError) + ' (will retry next run)</div>';
+      } else {
+        html += '<div style="margin-top:6px;">No new or changed PRs — no digest filed (run still logged).</div>';
+      }
+      if (run.errors && run.errors.length) {
+        html += '<ul style="margin:8px 0 0;padding-left:18px;">' + run.errors.map((e) => '<li>' + esc(e) + '</li>').join('') + '</ul>';
+      }
+      out.innerHTML = html;
+    }
+
+    async function loadWatchlist() {
+      try {
+        const w = await fetch('/api/watchlist').then((r) => r.json());
+        const box = el('watchList');
+        box.innerHTML = '';
+        for (const slug of w.watchlist || []) {
+          const chip = document.createElement('span');
+          chip.className = 'pill';
+          chip.innerHTML = esc(slug) + ' <button type="button" aria-label="Remove ' + esc(slug) + '" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:0.8rem;padding:0 2px;">&times;</button>';
+          chip.querySelector('button').onclick = async () => {
+            await fetch('/api/watchlist/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo: slug }) });
+            loadWatchlist();
+          };
+          box.appendChild(chip);
+        }
+        renderNightly(w.lastRun);
+      } catch (err) {
+        el('nightlyOutput').textContent = 'Could not load watchlist: ' + err.message;
+      }
+    }
+
     el('runProbeBtn').onclick = async () => {
       const btn = el('runProbeBtn');
       const out = el('probeOutput');
@@ -445,8 +508,43 @@ const HTML_PAGE = `<!doctype html>
       }
     };
 
+    el('addWatchBtn').onclick = async () => {
+      const input = el('watchInput');
+      const repo = input.value.trim();
+      if (!repo) return;
+      try {
+        const res = await fetch('/api/watchlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo }) });
+        const w = await res.json();
+        if (!res.ok) throw new Error(w.error || 'Could not add repo');
+        input.value = '';
+        loadWatchlist();
+      } catch (err) {
+        el('nightlyOutput').textContent = 'Watchlist error: ' + err.message;
+      }
+    };
+
+    el('runNightlyBtn').onclick = async () => {
+      const btn = el('runNightlyBtn');
+      const out = el('nightlyOutput');
+      btn.disabled = true;
+      btn.textContent = 'Scanning watched repos…';
+      out.textContent = 'Scanning open PRs through the GitHub connector…';
+      try {
+        const res = await fetch('/api/nightly/run', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Watch scan failed');
+        renderNightly(data.run);
+      } catch (err) {
+        out.textContent = 'Error: ' + err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Run watch scan now';
+      }
+    };
+
     loadStatus();
     loadDemos();
+    loadWatchlist();
   </script>
 </body>
 </html>`;
@@ -465,7 +563,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: 'patchguard',
-      version: '1.1.0',
+      version: VERSION,
       containment: checkSpriteSecretHygiene(),
       uptimeSec: Math.round(process.uptime()),
     });
@@ -484,6 +582,71 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, buildEvidence(info));
     } catch (err) {
       sendJson(res, 500, { error: err.message || 'Evidence build failed.' });
+    }
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/watchlist') {
+    const state = loadState();
+    sendJson(res, 200, {
+      watchlist: state.watchlist,
+      digestRepo: (parseRepoSlug(process.env.PATCHGUARD_DIGEST_REPO || '') || {}).slug || DEFAULT_DIGEST_REPO,
+      lastRun: state.runs.length ? state.runs[state.runs.length - 1] : null,
+      recentRuns: state.runs.slice(-5),
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/watchlist') {
+    try {
+      const body = await readJsonBody(req);
+      const state = loadState();
+      const result = addRepo(state, body.repo);
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      saveState(state);
+      sendJson(res, 200, { watchlist: state.watchlist });
+    } catch (err) {
+      sendJson(res, 500, { error: err.message || 'Could not update watchlist.' });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/watchlist/remove') {
+    try {
+      const body = await readJsonBody(req);
+      const state = loadState();
+      const result = removeRepo(state, body.repo);
+      if (!result.ok) {
+        sendJson(res, 404, { error: result.error || 'Repo not found in watchlist.' });
+        return;
+      }
+      saveState(state);
+      sendJson(res, 200, { watchlist: state.watchlist });
+    } catch (err) {
+      sendJson(res, 500, { error: err.message || 'Could not update watchlist.' });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/nightly/run') {
+    try {
+      const { run, results } = await runNightly();
+      sendJson(res, 200, {
+        run,
+        scanned: results.map((r) => ({
+          repo: r.repo,
+          prNumber: r.prNumber,
+          verdict: r.verdict,
+          score: r.score,
+          title: r.title,
+          url: r.url,
+        })),
+      });
+    } catch (err) {
+      sendJson(res, 502, { error: err.message || 'Nightly watch run failed.' });
     }
     return;
   }
