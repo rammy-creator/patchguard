@@ -1,8 +1,10 @@
 'use strict';
 
 const http = require('node:http');
-const { analyzeDiff, checkSpriteSecretHygiene } = require('./analyzer');
+const { analyzeDiff, checkSpriteSecretHygiene, formatMarkdownReport } = require('./analyzer');
 const { discoverConnectors, parseGitHubPrUrl, fetchGitHubPr } = require('./connectors');
+const { runSandboxCanary } = require('./sandbox');
+const { buildEvidence } = require('./evidence');
 const { DEMOS } = require('./demos');
 
 const PORT = Number(process.env.PORT || 8080);
@@ -211,7 +213,7 @@ const HTML_PAGE = `<!doctype html>
         </div>
         <div>
           <h1>PatchGuard</h1>
-          <p class="tagline">PR Blast-Radius Airlock &middot; Untrusted diffs stay inside a Fly.io Sprite with 0 secrets on the box.</p>
+          <p class="tagline">PR Blast-Radius Airlock &middot; Untrusted diffs stay inside a Fly.io Sprite with 0 secrets on the box. A harmless-looking PR can hide a <code>postinstall</code> hook that steals your token &mdash; PatchGuard returns BLOCK, REVIEW, or SAFE before you merge.</p>
         </div>
       </div>
       <div class="pill-row">
@@ -227,7 +229,10 @@ const HTML_PAGE = `<!doctype html>
           <input id="prUrl" type="text" placeholder="https://github.com/owner/repo/pull/123" aria-label="GitHub Pull Request URL" />
           <button class="btn-primary" id="scanUrlBtn">Analyze PR</button>
         </div>
-        <button class="toggle-diff" id="toggleDiffBtn" type="button">+ Or paste a raw unified diff</button>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+          <button class="toggle-diff" id="toggleDiffBtn" type="button">+ Or paste a raw unified diff</button>
+          <button class="toggle-diff" id="tryLivePrBtn" type="button">Try live Fly.io PR (superfly/sprites-docs#258) &rarr;</button>
+        </div>
         <div id="diffBox" class="hidden" style="margin-top:8px;">
           <textarea id="rawDiff" placeholder="diff --git a/package.json b/package.json&#10;+  &quot;postinstall&quot;: &quot;node evil.js&quot;"></textarea>
           <div style="margin-top:8px;">
@@ -247,6 +252,19 @@ const HTML_PAGE = `<!doctype html>
 
     <div id="errorBox" class="error-box hidden"></div>
     <section id="resultArea" class="result"></section>
+
+    <section class="card" style="margin-top:18px;">
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;">Live Runtime Containment Probe</h2>
+          <p style="margin:4px 0 0;font-size:0.84rem;color:var(--muted);">
+            Spawns a fresh disposable Node subprocess in <code>/tmp/patchguard-sbx-*</code> with a stripped environment, verifies 0 tracked provider secrets are readable at runtime, and immediately wipes the directory. Judges can verify every claim at once via <code>GET /api/evidence</code>.
+          </p>
+        </div>
+        <button type="button" class="btn-primary" id="runProbeBtn">Run Live Sandbox Probe</button>
+      </div>
+      <div id="probeOutput" style="font-size:0.84rem;color:var(--muted);">Click &ldquo;Run Live Sandbox Probe&rdquo; to execute a real disposable containment check on this Sprite.</div>
+    </section>
 
     <footer>
       <span>Built for <strong>Fly.io Hack-mas 2026</strong> &middot; Zero external dependencies &middot; Deterministic security checks</span>
@@ -268,8 +286,14 @@ const HTML_PAGE = `<!doctype html>
           h.containment.secretsExposed + ' secrets on Sprite';
         const cp = el('connectorPill');
         const isGw = c.mode === 'sprites-gateway';
-        cp.innerHTML = '<span class="dot' + (isGw ? '' : ' warn') + '"></span>' +
-          (isGw ? 'Sprites Gateway (' + c.connectors.length + ' active)' : 'Gateway: offline fallback');
+        const gh = (c.connectors || []).find((x) => String(x.provider).toLowerCase() === 'github');
+        if (isGw && gh) {
+          cp.innerHTML = '<span class="dot"></span>GitHub OAuth via Gateway' + (gh.displayName ? ' (@' + esc(gh.displayName) + ')' : '');
+        } else if (isGw) {
+          cp.innerHTML = '<span class="dot"></span>Sprites Gateway (' + c.connectors.length + ' active)';
+        } else {
+          cp.innerHTML = '<span class="dot warn"></span>Gateway: offline fallback';
+        }
       } catch {}
     }
 
@@ -330,7 +354,9 @@ const HTML_PAGE = `<!doctype html>
       html.push('<div style="font-size:0.78rem;color:var(--muted);">Source: ' + esc(r.source) +
         (r.repo ? ' &middot; ' + esc(r.repo) + (r.prNumber ? '#' + esc(r.prNumber) : '') : '') +
         (r.author ? ' &middot; by @' + esc(r.author) : '') + '</div>');
-      html.push('</div></div></div>');
+      html.push('</div></div>');
+      html.push('<button type="button" id="copyMdBtn" style="background:var(--surface);color:var(--text);border:1px solid var(--border);font-size:0.82rem;padding:9px 14px;">Copy PR Review Comment</button>');
+      html.push('</div>');
 
       html.push('<div class="stats">');
       html.push('<div class="stat"><div class="stat-label">Files Changed</div><div class="stat-val">' + r.stats.filesChanged + '</div></div>');
@@ -359,12 +385,29 @@ const HTML_PAGE = `<!doctype html>
       html.push('</div>');
 
       el('resultArea').innerHTML = html.join('');
+      const copyBtn = el('copyMdBtn');
+      if (copyBtn && r.markdown) {
+        copyBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(r.markdown);
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => { copyBtn.textContent = 'Copy PR Review Comment'; }, 1800);
+          } catch {
+            copyBtn.textContent = 'Copy failed';
+          }
+        };
+      }
     }
 
     el('scanUrlBtn').onclick = () => {
       const url = el('prUrl').value.trim();
       if (!url) return;
       runScan({ url });
+    };
+    el('tryLivePrBtn').onclick = () => {
+      const liveUrl = 'https://github.com/superfly/sprites-docs/pull/258';
+      el('prUrl').value = liveUrl;
+      runScan({ url: liveUrl });
     };
     el('toggleDiffBtn').onclick = () => {
       el('diffBox').classList.toggle('hidden');
@@ -373,6 +416,33 @@ const HTML_PAGE = `<!doctype html>
       const diff = el('rawDiff').value;
       if (!diff.trim()) return;
       runScan({ diff, title: 'Custom Pasted Diff' });
+    };
+
+    el('runProbeBtn').onclick = async () => {
+      const btn = el('runProbeBtn');
+      const out = el('probeOutput');
+      btn.disabled = true;
+      btn.textContent = 'Running probe…';
+      out.textContent = 'Spawning disposable subprocess…';
+      try {
+        const res = await fetch('/api/sandbox-probe', { method: 'POST' });
+        const p = await res.json();
+        if (!res.ok) throw new Error(p.error || 'Probe failed');
+        out.innerHTML =
+          '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:8px;">' +
+          '<span class="badge SAFE">OK: ' + (p.ok ? 'PASS' : 'FAIL') + '</span>' +
+          '<span class="badge SAFE">SECRETS VISIBLE: ' + esc(p.secretsVisible) + '/' + esc(p.checkedSecrets) + '</span>' +
+          '<span class="badge REVIEW">ENV KEYS: ' + esc(p.envKeysCount) + '</span>' +
+          '<span class="badge SAFE">WIPED: ' + (p.wiped ? 'YES' : 'NO') + '</span>' +
+          '<span class="badge SAFE">' + esc(p.durationMs) + 'ms &middot; PID ' + esc(p.pid) + '</span>' +
+          '</div>' +
+          '<pre style="color:#86efac;">' + esc(p.stdout) + '</pre>';
+      } catch (err) {
+        out.textContent = 'Error: ' + err.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Run Live Sandbox Probe';
+      }
     };
 
     loadStatus();
@@ -395,7 +465,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       service: 'patchguard',
-      version: '1.0.0',
+      version: '1.1.0',
       containment: checkSpriteSecretHygiene(),
       uptimeSec: Math.round(process.uptime()),
     });
@@ -405,6 +475,16 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && pathname === '/api/connectors') {
     const info = await discoverConnectors();
     sendJson(res, 200, info);
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/evidence') {
+    try {
+      const info = await discoverConnectors();
+      sendJson(res, 200, buildEvidence(info));
+    } catch (err) {
+      sendJson(res, 500, { error: err.message || 'Evidence build failed.' });
+    }
     return;
   }
 
@@ -426,6 +506,16 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && pathname === '/api/sandbox-probe') {
+    try {
+      const probe = runSandboxCanary();
+      sendJson(res, 200, probe);
+    } catch (err) {
+      sendJson(res, 500, { error: err.message || 'Sandbox probe failed.' });
+    }
+    return;
+  }
+
   if (req.method === 'POST' && pathname === '/api/scan') {
     try {
       const body = await readJsonBody(req);
@@ -444,6 +534,7 @@ const server = http.createServer(async (req, res) => {
           prNumber: demo.prNumber,
           author: demo.author,
         });
+        report.markdown = formatMarkdownReport(report);
         sendJson(res, 200, report);
         return;
       }
@@ -465,6 +556,7 @@ const server = http.createServer(async (req, res) => {
           author: pr.author,
           url: pr.url,
         });
+        report.markdown = formatMarkdownReport(report);
         sendJson(res, 200, report);
         return;
       }
@@ -474,6 +566,7 @@ const server = http.createServer(async (req, res) => {
           title: body.title || 'Custom Pasted Diff',
           source: 'raw-diff',
         });
+        report.markdown = formatMarkdownReport(report);
         sendJson(res, 200, report);
         return;
       }

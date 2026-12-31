@@ -32,13 +32,17 @@ async function discoverConnectors() {
       }, 2500);
       if (res.ok) {
         const data = await res.json();
-        const list = Array.isArray(data) ? data : data.connectors || [];
+        const list = Array.isArray(data) ? data : data.connections || data.connectors || [];
         return {
           mode: 'sprites-gateway',
           gatewayBase: base,
           connectors: list.map((c) => ({
             provider: c.provider || c.name || 'unknown',
             connectionId: c.connection_id || c.id || null,
+            displayName: c.display_name || c.username || null,
+            connectionType: c.connection_type || null,
+            scopes: c.scopes || null,
+            gatewayBaseUrl: c.gateway_base_url || null,
             status: c.status || 'live',
           })),
           note: 'Connected to Fly.io Sprites gateway. Provider credentials stay off this Sprite.',
@@ -73,7 +77,10 @@ async function fetchGitHubPr(owner, repo, prNumber) {
 
   let baseUrl = `https://api.github.com/repos/${owner}/${repo}/pulls/${prNumber}`;
   let transport = 'public-github-api';
-  if (gh && discovery.gatewayBase) {
+  if (gh && gh.gatewayBaseUrl) {
+    baseUrl = `${gh.gatewayBaseUrl}/repos/${owner}/${repo}/pulls/${prNumber}`;
+    transport = 'sprites-github-connector';
+  } else if (gh && discovery.gatewayBase) {
     const connSeg = gh.connectionId ? `/${gh.connectionId}` : '';
     baseUrl = `${discovery.gatewayBase}/github${connSeg}/repos/${owner}/${repo}/pulls/${prNumber}`;
     transport = 'sprites-github-connector';
