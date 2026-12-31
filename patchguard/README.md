@@ -58,6 +58,7 @@ The automation wakes the sleeping Sprite at 09:00 Africa/Lagos, runs the scan, a
 - `GET /health` → `secretsExposed: 0`, `status: CLEAN`
 - `GET /api/connectors` → GitHub OAuth connector `@rammy-creator`, scopes `read:org,repo`, `status: live`
 - `POST /api/scan` with `https://github.com/superfly/sprites-docs/pull/258` → fetched and analyzed with `source: "sprites-github-connector"` (real PR through the gateway, no key on the box)
+- **Nightly watch (2026-12-31):** Sprites Automation `nightly-watch` (daily 09:00 Africa/Lagos) scanned 1 open PR (REVIEW) and filed [issue #1](https://github.com/rammy-creator/patchguard/issues/1) through the connector with read-back verification (`verified: true`); a second trigger correctly filed nothing (no changes — dedupe works). Live proof at `GET /api/evidence` → `nightly.lastRun`
 
 ## Honest limitations
 - **Narrow write-back:** PatchGuard reads PRs on any watched repo (via connector when attached, public API fallback otherwise) and exports a Markdown review for a human to paste. Its only write is the nightly digest issue on its own repo (`rammy-creator/patchguard`), filed through the connector and read-back verified. It never comments on other people's PRs, merges, or executes untrusted PR code — and it refuses to attempt any write without the live connector (no token is ever stored on the Sprite).
