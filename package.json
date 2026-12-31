@@ -1,0 +1,14 @@
+{
+  "name": "patchguard",
+  "version": "1.1.0",
+  "description": "PR Blast-Radius Airlock — inspect untrusted pull requests inside a hardware-isolated Fly.io Sprite with zero secrets on the box.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}
