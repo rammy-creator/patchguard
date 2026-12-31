@@ -316,7 +316,7 @@ const HTML_PAGE = `<!doctype html>
     }
 
     function esc(s) {
-      return String(s || '').replace(/[&<>"']/g, (c) => ({
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
       }[c]));
     }
