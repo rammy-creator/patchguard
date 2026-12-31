@@ -30,8 +30,21 @@ When running off-Sprite or before the connector is attached, PatchGuard transpar
 - `GET /` — Airlock web UI
 - `GET /health` — Service status + Sprite secret-hygiene check
 - `GET /api/connectors` — Sprites gateway connector discovery state
+- `GET /api/evidence` — **One-call judge evidence bundle**: containment, live connectors, a freshly-run sandbox probe, and demo verdicts (every pitch claim maps to a field here)
 - `GET /api/demos` — 3 instant demo scenarios (`evil-postinstall`, `ci-workflow-drift`, `clean-docs-fix`)
-- `POST /api/scan` — Analyze `{ demoId }`, `{ url }`, or `{ diff, title }`
+- `POST /api/scan` — Analyze `{ demoId }`, `{ url }`, or `{ diff, title }` (response includes a copy-ready Markdown PR review)
+- `POST /api/sandbox-probe` — Run a real disposable subprocess with a stripped environment; proves 0/10 tracked secrets are readable at runtime, then wipes its temp dir
+
+## Verified live (2026-12-28, on the Fly.io Sprite)
+- `GET /health` → `secretsExposed: 0`, `status: CLEAN`
+- `GET /api/connectors` → GitHub OAuth connector `@rammy-creator`, scopes `read:org,repo`, `status: live`
+- `POST /api/scan` with `https://github.com/superfly/sprites-docs/pull/258` → fetched and analyzed with `source: "sprites-github-connector"` (real PR through the gateway, no key on the box)
+
+## Honest limitations
+- **Read-only by design:** PatchGuard fetches public PRs (via connector when attached, public API fallback otherwise) and exports a Markdown review for a human to paste. It never posts comments, merges, or executes untrusted PR code.
+- **Static analysis + containment probe:** verdicts come from deterministic diff rules; the sandbox probe proves runtime secret absence in a disposable subprocess — it does not run the PR's code.
+- **Single connector:** GitHub OAuth only, scoped by the Sprite name-prefix policy (`patchguard-`). No paid keys, no LLM — the analyzer is plain deterministic code with zero dependencies.
+- Private repos require the connector policy to grant this Sprite; otherwise the GitHub fetch fails with an explicit error (never silently faked).
 
 ## License
 MIT
