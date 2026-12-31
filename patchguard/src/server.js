@@ -9,7 +9,7 @@ const { DEMOS } = require('./demos');
 const { loadState, saveState, addRepo, removeRepo, parseRepoSlug, DEFAULT_DIGEST_REPO } = require('./watchlist');
 const { runNightly } = require('./nightly');
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -436,13 +436,18 @@ const HTML_PAGE = `<!doctype html>
       runScan({ diff, title: 'Custom Pasted Diff' });
     };
 
-    function renderNightly(run) {
+    function renderNightly(run, filedRun) {
       const out = el('nightlyOutput');
-      if (!run) {
+      if (!run && !filedRun) {
         out.textContent = 'No nightly runs recorded yet. The daily automation will create the first one.';
         return;
       }
-      let html = '<div><strong>Last run:</strong> ' + esc(run.finishedAt) + ' · watched ' + esc(run.reposWatched) + ' repo(s), scanned ' + esc(run.prsScanned) + ' PR(s) in ' + esc(run.durationMs) + 'ms</div>';
+      let html = '';
+      if (filedRun && filedRun.filedIssue) {
+        html += '<div style="margin-bottom:8px;">\u{1F4EC} <strong>Latest digest filed:</strong> <a href="' + esc(filedRun.filedIssue.url) + '" target="_blank" rel="noopener">#' + esc(filedRun.filedIssue.number) + '</a> on ' + esc(filedRun.filedIssue.repo) + (filedRun.filedIssue.verified ? ' (read-back verified)' : '') + ' <span style="color:var(--muted);">\u2014 ' + esc(filedRun.filedIssue.title) + '</span></div>';
+      }
+      if (!run) { out.innerHTML = html; return; }
+      html += '<div><strong>Last run:</strong> ' + esc(run.finishedAt) + ' · watched ' + esc(run.reposWatched) + ' repo(s), scanned ' + esc(run.prsScanned) + ' PR(s) in ' + esc(run.durationMs) + 'ms</div>';
       html += '<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:8px;">' +
         '<span class="badge BLOCK">BLOCK: ' + esc(run.counts.BLOCK) + '</span>' +
         '<span class="badge REVIEW">REVIEW: ' + esc(run.counts.REVIEW) + '</span>' +
@@ -475,7 +480,8 @@ const HTML_PAGE = `<!doctype html>
           };
           box.appendChild(chip);
         }
-        renderNightly(w.lastRun);
+        const filedRun = [...(w.recentRuns || [])].reverse().find((r) => r.filedIssue);
+        renderNightly(w.lastRun, filedRun);
       } catch (err) {
         el('nightlyOutput').textContent = 'Could not load watchlist: ' + err.message;
       }
@@ -533,7 +539,7 @@ const HTML_PAGE = `<!doctype html>
         const res = await fetch('/api/nightly/run', { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Watch scan failed');
-        renderNightly(data.run);
+        await loadWatchlist();
       } catch (err) {
         out.textContent = 'Error: ' + err.message;
       } finally {

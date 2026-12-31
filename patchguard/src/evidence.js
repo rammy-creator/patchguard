@@ -19,7 +19,7 @@ function buildEvidence(connectorsInfo) {
   return {
     generatedAt: new Date().toISOString(),
     service: 'patchguard',
-    version: '1.2.0',
+    version: '1.2.1',
     containment: checkSpriteSecretHygiene(),
     connectors: {
       mode: (connectorsInfo && connectorsInfo.mode) || 'unknown',
